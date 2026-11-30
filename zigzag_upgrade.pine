@@ -9,21 +9,18 @@ leftBars   = input.int(3, "Баров слева (Left Bars)", minval = 1, group
 rightBars  = input.int(3, "Баров справа (Right Bars)", minval = 1, group = grp_detect)
 srcMode    = input.string("Тень свечи (High/Low)", "Привязка линий", options = ["Тень свечи (High/Low)", "Тело свечи (Open/Close)"], group = grp_detect)
 
-// --- Стиль линий максимумов ---
 grp_style_high = "Стиль линии максимумов (High)"
 showHighLine   = input.bool(true, "Показывать линию максимумов", group = grp_style_high)
 highLineColor  = input.color(color.green, "Цвет", group = grp_style_high)
 highLineStyleStr = input.string("Сплошная", "Стиль", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_style_high)
 highLineWidth  = input.int(1, "Толщина", minval = 1, maxval = 4, group = grp_style_high)
 
-// --- Стиль линий минимумов ---
 grp_style_low  = "Стиль линии минимумов (Low)"
 showLowLine    = input.bool(true, "Показывать линию минимумов", group = grp_style_low)
 lowLineColor   = input.color(color.red, "Цвет", group = grp_style_low)
 lowLineStyleStr = input.string("Сплошная", "Стиль", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_style_low)
 lowLineWidth   = input.int(1, "Толщина", minval = 1, maxval = 4, group = grp_style_low)
 
-// --- Общие настройки ---
 grp_style  = "Общие настройки"
 lineMode   = input.string("Одна линия (Зигзаг)", "Режим линий", options = ["Две линии (Max/Min)", "Одна линия (Зигзаг)"], group = grp_style)
 showExtLabels = input.bool(true, "Показывать подписи цен", group = grp_style)
@@ -32,17 +29,14 @@ showZones  = input.bool(false, "Показывать зоны тренда", gro
 zoneOpacity= input.int(90, "Прозрачность зон", minval = 0, maxval = 100, group = grp_style)
 zoneSource = input.string("Структура (BOS/ChoCH)", "Источник зон", options = ["Структура (BOS/ChoCH)", "Направление ноги"], group = grp_style)
 
-// --- Продолжение тренда ---
 grp_ext    = "Продолжение тренда"
 showExtrap = input.bool(true, "Показывать продолжение", group = grp_ext)
 extendLen  = input.int(30, "Длина продолжения", minval = 1, maxval = 500, group = grp_ext)
 
-// --- Дельта ---
 grp_diff   = "Разница (Delta)"
 showPriceDiff = input.bool(false, "Показывать разницу цен", group = grp_diff)
 showTimeDiff  = input.bool(false, "Показывать разницу времени", group = grp_diff)
 
-// --- BOS / ChoCH ---
 grp_bos = "BOS / ChoCH (Структура рынка)"
 showBOS    = input.bool(true, "Показывать BOS", group = grp_bos)
 showChoCH  = input.bool(true, "Показывать ChoCH", group = grp_bos)
@@ -62,17 +56,11 @@ bosWidth   = input.int(2, "Толщина линий BOS/ChoCH", minval = 1, max
 // ==========================================
 grp_fib = "Fib: основа"
 showFib = input.bool(false, "Показывать коррекцию Фибоначчи", group = grp_fib)
-fibSource = input.string("Диапазон (Max/Min)", "Источник", options = ["Диапазон (Max/Min)", "Последняя нога зигзага", "Ручные точки (график)"], group = grp_fib)
+fibSource = input.string("Диапазон (Max/Min)", "Источник", options = ["Диапазон (Max/Min)", "Последняя нога зигзага"], group = grp_fib)
 fibUpdateMode = input.string("Реальное время", "Режим обновления", options = ["Реальное время", "Статично (Фиксация)"], group = grp_fib)
 rangeMode = input.string("По времени", "Диапазон задавать", options = ["По времени", "По количеству баров"], group = grp_fib)
 fibRange = input.string("3 часа", "Диапазон по времени", options = ["5 минут", "10 минут", "15 минут", "30 минут", "45 минут", "1 час", "3 часа", "6 часов", "12 часов", "24 часа"], group = grp_fib)
 rangeBars = input.int(100, "Диапазон в барах", minval = 2, group = grp_fib)
-
-grp_fib_pt = "Fib: точки (клик по графику)"
-pt1Time  = input.time(0, "Точка #1 — время", confirm = true, group = grp_fib_pt)
-pt1Price = input.price(0.0, "Точка #1 — цена", confirm = true, group = grp_fib_pt)
-pt2Time  = input.time(0, "Точка #2 — время", confirm = true, group = grp_fib_pt)
-pt2Price = input.price(0.0, "Точка #2 — цена", confirm = true, group = grp_fib_pt)
 
 grp_fib_style = "Fib: стиль"
 fibLevelStyleStr = input.string("Сплошная", "Стиль линий уровней", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_fib_style)
@@ -152,6 +140,15 @@ string bosLineStyle  = bosStyle == "Пунктирная" ? line.style_dashed : 
 string fibLevelStyle = fibLevelStyleStr == "Пунктирная" ? line.style_dashed : fibLevelStyleStr == "Точечная" ? line.style_dotted : line.style_solid
 string fibExtend     = fibExtendStr == "Вправо" ? extend.right : fibExtendStr == "Влево" ? extend.left : fibExtendStr == "В обе стороны" ? extend.both : extend.none
 
+// один раз за бар вместо повторных сравнений строк
+bool zzMode      = lineMode == "Одна линия (Зигзаг)"
+bool wantDelta   = showPriceDiff or showTimeDiff
+bool wantFibText = showFibLevels or showFibPrices
+bool fibLabelLeft   = fibLabelPos == "Слева"
+bool fibLabelCenter = fibLabelPos == "По центру"
+bool fibLabelEdge   = fibLabelPos == "Край графика"
+string fibLabelStyleStr = fibLabelLeft ? label.style_label_right : fibLabelCenter ? label.style_label_center : label.style_label_left
+
 bool  useBody  = srcMode == "Тело свечи (Open/Close)"
 float srcHigh  = useBody ? math.max(open, close) : high
 float srcLow   = useBody ? math.min(open, close) : low
@@ -184,7 +181,6 @@ bool  dispOk  = not useDisp or (not na(atrVal) and barBody >= dispMult * atrVal)
 // ==========================================
 // СОСТОЯНИЕ
 // ==========================================
-// --- режим «Две линии» ---
 var int    lastHighX = na
 var float  lastHighY = na
 var int    prevHighX = na
@@ -222,6 +218,12 @@ var float legY = na
 var int   legX = na
 var line  legLine = na
 var line  extZLine = na
+// кэш последнего состояния живой ноги (чтобы не дёргать сеттеры зря)
+var int   legCacheX1 = na
+var float legCacheY1 = na
+var int   legCacheX2 = na
+var float legCacheY2 = na
+var int   legCacheT  = 0
 
 // --- структура ---
 var int   trendDir = 0
@@ -233,28 +235,29 @@ var bool  highBroken = false
 var bool  lowBroken  = false
 
 // --- фибоначчи ---
-var array<line>      fibLines  = array.new<line>()
-var array<label>     fibLabels = array.new<label>()
-var array<linefill>  fibFills  = array.new<linefill>()
-var array<bool>      lvOn      = array.from(lv1On, lv2On, lv3On, lv4On, lv5On, lv6On, lv7On, lv8On, lv9On, lv10On, lv11On, lv12On)
-var array<float>     lvVal     = array.from(lv1Val, lv2Val, lv3Val, lv4Val, lv5Val, lv6Val, lv7Val, lv8Val, lv9Val, lv10Val, lv11Val, lv12Val)
-var array<color>     lvCol     = array.from(lv1Col, lv2Col, lv3Col, lv4Col, lv5Col, lv6Col, lv7Col, lv8Col, lv9Col, lv10Col, lv11Col, lv12Col)
+var array<line>      fibLines   = array.new<line>()
+var array<label>     fibLabels  = array.new<label>()
+var array<linefill>  fibFills   = array.new<linefill>()
+var array<float>     lvOnVal    = array.new<float>()
+var array<color>     lvOnCol    = array.new<color>()
+var array<bool>      lvOn       = array.from(lv1On, lv2On, lv3On, lv4On, lv5On, lv6On, lv7On, lv8On, lv9On, lv10On, lv11On, lv12On)
+var array<float>     lvVal      = array.from(lv1Val, lv2Val, lv3Val, lv4Val, lv5Val, lv6Val, lv7Val, lv8Val, lv9Val, lv10Val, lv11Val, lv12Val)
+var array<color>     lvCol      = array.from(lv1Col, lv2Col, lv3Col, lv4Col, lv5Col, lv6Col, lv7Col, lv8Col, lv9Col, lv10Col, lv11Col, lv12Col)
 var line     fibTrendLine = na
-var float fibC1Y = na
-var float fibC2Y = na
-var int   fibC1X = na
-var int   fibC2X = na
-var int   sLegAX = na
-var float sLegAY = na
-var int   sLegBX = na
-var float sLegBY = na
-var int   staticHighX = na
-var float staticHighY = na
-var int   staticLowX  = na
-var float staticLowY  = na
-var string lastFibRange = ""
+var float    fibC1Y = na
+var float    fibC2Y = na
+var int      fibC1X = na
+var int      fibC2X = na
+var int      sLegAX = na
+var float    sLegAY = na
+var int      sLegBX = na
+var float    sLegBY = na
+var int      staticHighX = na
+var float    staticHighY = na
+var int      staticLowX  = na
+var float    staticLowY  = na
+var string   lastFibRange = ""
 
-// --- флаги алертов ---
 bool alertBosUp    = false
 bool alertBosDn    = false
 bool alertChoch    = false
@@ -311,7 +314,6 @@ if confirmed and not na(swingLowPrice) and not na(swingLowBar) and not lowBroken
     trendDir  := -1
     lowBroken := true
 
-// уровни структуры — цены пивотов, посчитанных по теням
 if not na(phS)
     swingHighPrice := phS
     swingHighBar   := bar_index - structRight
@@ -329,7 +331,6 @@ if not na(ph)
     int   px    = bar_index - rightBars
     int   pTime = time[rightBars]
     float pY    = ph
-    bool  zz    = lineMode == "Одна линия (Зигзаг)"
 
     bool first   = na(vBX)
     bool sameBar = not first and vBX == px
@@ -340,7 +341,7 @@ if not na(ph)
 
     if accept
         string tt = ""
-        if zz and (showPriceDiff or showTimeDiff) and not first and not replace
+        if zzMode and wantDelta and not first and not replace
             float pDiff = pY - vBY
             int   tDiff = int(math.round((pTime - vBTime) / 60000.0))
             tt := "Пред. " + get_delta_text(pDiff, tDiff)
@@ -359,11 +360,11 @@ if not na(ph)
             vBY := pY
             vBTime    := pTime
             vBTooltip := tt
-            if zz and showHighLine and not na(vAX)
+            if zzMode and showHighLine and not na(vAX)
                 vSegLine := line.new(x1=vAX, y1=vAY, x2=vBX, y2=vBY, color=highLineColor, style=highLineStyle, width=highLineWidth)
         else
             if not first
-                if zz and showHighLine
+                if zzMode and showHighLine
                     vSegLine := line.new(x1=vBX, y1=vBY, x2=px, y2=pY, color=highLineColor, style=highLineStyle, width=highLineWidth)
                 else
                     vSegLine := na
@@ -376,7 +377,7 @@ if not na(ph)
             vBTooltip := tt
             alertHighVert := true
 
-        if zz and showExtLabels
+        if zzMode and showExtLabels
             vBLabel := label.new(x=vBX, y=vBY, text=str.tostring(vBY, format.mintick), style=label.style_label_center, color=highLineColor, textcolor=color.white, size=labelSize, tooltip=tt)
 
         legY := vBY
@@ -387,10 +388,11 @@ if not na(ph)
         if not na(legLine)
             line.delete(legLine)
             legLine := na
+        legCacheX1 := na
 
-    if not zz
+    if not zzMode
         string tt2 = ""
-        if showPriceDiff or showTimeDiff
+        if wantDelta
             if not na(lastHighY)
                 float pDiff = pY - lastHighY
                 int   tDiff = int(math.round((pTime - lastHighTime) / 60000.0))
@@ -419,7 +421,6 @@ if not na(pl)
     int   px    = bar_index - rightBars
     int   pTime = time[rightBars]
     float pY    = pl
-    bool  zz    = lineMode == "Одна линия (Зигзаг)"
 
     bool first   = na(vBX)
     bool sameBar = not first and vBX == px
@@ -430,7 +431,7 @@ if not na(pl)
 
     if accept
         string tt = ""
-        if zz and (showPriceDiff or showTimeDiff) and not first and not replace
+        if zzMode and wantDelta and not first and not replace
             float pDiff = pY - vBY
             int   tDiff = int(math.round((pTime - vBTime) / 60000.0))
             tt := "Пред. " + get_delta_text(pDiff, tDiff)
@@ -449,11 +450,11 @@ if not na(pl)
             vBY := pY
             vBTime    := pTime
             vBTooltip := tt
-            if zz and showLowLine and not na(vAX)
+            if zzMode and showLowLine and not na(vAX)
                 vSegLine := line.new(x1=vAX, y1=vAY, x2=vBX, y2=vBY, color=lowLineColor, style=lowLineStyle, width=lowLineWidth)
         else
             if not first
-                if zz and showLowLine
+                if zzMode and showLowLine
                     vSegLine := line.new(x1=vBX, y1=vBY, x2=px, y2=pY, color=lowLineColor, style=lowLineStyle, width=lowLineWidth)
                 else
                     vSegLine := na
@@ -466,7 +467,7 @@ if not na(pl)
             vBTooltip := tt
             alertLowVert := true
 
-        if zz and showExtLabels
+        if zzMode and showExtLabels
             vBLabel := label.new(x=vBX, y=vBY, text=str.tostring(vBY, format.mintick), style=label.style_label_center, color=lowLineColor, textcolor=color.white, size=labelSize, tooltip=tt)
 
         legY := vBY
@@ -477,10 +478,11 @@ if not na(pl)
         if not na(legLine)
             line.delete(legLine)
             legLine := na
+        legCacheX1 := na
 
-    if not zz
+    if not zzMode
         string tt2 = ""
-        if showPriceDiff or showTimeDiff
+        if wantDelta
             if not na(lastLowY)
                 float pDiff = pY - lastLowY
                 int   tDiff = int(math.round((pTime - lastLowTime) / 60000.0))
@@ -519,7 +521,7 @@ if not na(vBY) and not na(legY)
 // 5. РЕАЛЬНОЕ ВРЕМЯ И ПРОДОЛЖЕНИЕ
 // ==========================================
 if barstate.islast
-    if lineMode == "Две линии (Max/Min)"
+    if not zzMode
         if showHighLine and not na(lastHighY)
             if na(rtHighLine)
                 rtHighLine := line.new(x1=lastHighX, y1=lastHighY, x2=bar_index, y2=srcHigh, color=highLineColor, style=highLineStyle, width=highLineWidth)
@@ -556,12 +558,26 @@ if barstate.islast
                 int    lw = upLeg ? highLineWidth : lowLineWidth
                 if na(legLine)
                     legLine := line.new(x1=vBX, y1=vBY, x2=legX, y2=legY, color=lc, style=ls, width=lw)
-                else
-                    line.set_xy1(legLine, vBX, vBY)
-                    line.set_xy2(legLine, legX, legY)
-                    line.set_color(legLine, lc)
-                    line.set_style(legLine, ls)
-                    line.set_width(legLine, lw)
+                    legCacheX1 := vBX
+                    legCacheY1 := vBY
+                    legCacheX2 := legX
+                    legCacheY2 := legY
+                    legCacheT  := vBT
+                else if legCacheX1 != vBX or legCacheY1 != vBY or legCacheX2 != legX or legCacheY2 != legY or legCacheT != vBT
+                    // сеттеры только при реальном изменении геометрии
+                    if legCacheX1 != vBX or legCacheY1 != vBY
+                        line.set_xy1(legLine, vBX, vBY)
+                        legCacheX1 := vBX
+                        legCacheY1 := vBY
+                    if legCacheX2 != legX or legCacheY2 != legY
+                        line.set_xy2(legLine, legX, legY)
+                        legCacheX2 := legX
+                        legCacheY2 := legY
+                    if legCacheT != vBT
+                        line.set_color(legLine, lc)
+                        line.set_style(legLine, ls)
+                        line.set_width(legLine, lw)
+                        legCacheT := vBT
             else if not na(legLine)
                 line.delete(legLine)
                 legLine := na
@@ -569,7 +585,7 @@ if barstate.islast
             line.delete(legLine)
             legLine := na
 
-    if lineMode == "Две линии (Max/Min)"
+    if not zzMode
         bool canExtHigh = showExtrap and showHighLine and not na(lastHighY) and not na(prevHighY) and not na(lastHighX) and not na(prevHighX) and lastHighX > prevHighX
         if canExtHigh
             float slopeH  = (lastHighY - prevHighY) / (lastHighX - prevHighX)
@@ -623,7 +639,8 @@ if barstate.islast
 // ==========================================
 // 6. КОРРЕКЦИЯ ФИБОНАЧЧИ
 // ==========================================
-int durationMinutes = switch fibRange
+// считается один раз за запуск
+var int durationMinutes = switch fibRange
     "5 минут"  => 5
     "10 минут" => 10
     "15 минут" => 15
@@ -643,10 +660,6 @@ float fibRangeHigh = ta.highest(high, lookbackBars)
 float fibRangeLow  = ta.lowest(low, lookbackBars)
 int   highOffset   = ta.highestbars(high, lookbackBars)
 int   lowOffset    = ta.lowestbars(low, lookbackBars)
-
-// ручные точки: время -> индекс бара (по клику на графике)
-int mIdx1 = int(nz(ta.valuewhen(time <= pt1Time, bar_index, 0)))
-int mIdx2 = int(nz(ta.valuewhen(time <= pt2Time, bar_index, 0)))
 
 // статичная фиксация диапазона / ноги
 if barstate.islast and showFib and fibUpdateMode == "Статично (Фиксация)" and fibSource == "Диапазон (Max/Min)"
@@ -671,13 +684,7 @@ if showFib and barstate.islast
     float a1y = na
     float a2y = na
 
-    if fibSource == "Ручные точки (график)"
-        if mIdx1 > 0 and mIdx2 > 0 and pt1Price > 0 and pt2Price > 0
-            a1x := mIdx1
-            a1y := pt1Price
-            a2x := mIdx2
-            a2y := pt2Price
-    else if fibSource == "Последняя нога зигзага"
+    if fibSource == "Последняя нога зигзага"
         if fibUpdateMode == "Статично (Фиксация)"
             if not na(sLegAX) and not na(sLegBX)
                 a1x := sLegAX
@@ -706,7 +713,6 @@ if showFib and barstate.islast
                 a1y := a1x == hIdx ? fibRangeHigh : fibRangeLow
                 a2y := a2x == hIdx ? fibRangeHigh : fibRangeLow
 
-    // ---- переворот ----
     if fibReverse and not na(a1x) and not na(a2x)
         int   tmpX = a1x
         float tmpY = a1y
@@ -718,6 +724,7 @@ if showFib and barstate.islast
     bool fibValid = not na(a1x) and not na(a2x) and not na(a1y) and not na(a2y)
 
     if not fibValid
+        // данные пропали — единожды чистим
         if array.size(fibFills) > 0
             for i = 0 to array.size(fibFills) - 1
                 linefill.delete(array.get(fibFills, i))
@@ -733,90 +740,82 @@ if showFib and barstate.islast
         if not na(fibTrendLine)
             line.delete(fibTrendLine)
             fibTrendLine := na
+        array.clear(lvOnVal)
+        array.clear(lvOnCol)
         fibC1X := na
         fibC1Y := na
         fibC2X := na
         fibC2Y := na
-    else
-        bool needRedraw = na(fibC1X) or fibC1X != a1x or fibC1Y != a1y or fibC2X != a2x or fibC2Y != a2y
-        if needRedraw
-            // очистка заливок, линий и меток
-            if array.size(fibFills) > 0
-                for i = 0 to array.size(fibFills) - 1
-                    linefill.delete(array.get(fibFills, i))
-                array.clear(fibFills)
-            if array.size(fibLines) > 0
-                for i = 0 to array.size(fibLines) - 1
-                    line.delete(array.get(fibLines, i))
-                array.clear(fibLines)
-            if array.size(fibLabels) > 0
-                for i = 0 to array.size(fibLabels) - 1
-                    label.delete(array.get(fibLabels, i))
-                array.clear(fibLabels)
-            if not na(fibTrendLine)
-                line.delete(fibTrendLine)
-                fibTrendLine := na
+    else if na(fibC1X) or fibC1X != a1x or fibC1Y != a1y or fibC2X != a2x or fibC2Y != a2y
+        bool firstBuild = array.size(fibLines) == 0
 
-            // линия тренда между якорями
-            if showTrendLine
-                fibTrendLine := line.new(x1=a1x, y1=a1y, x2=a2x, y2=a2y, color=trendLineColor, width=trendLineWidth, extend=fibExtend)
-
-            float diff  = a2y - a1y
-            bool  logOk = a1y > 0 and a2y > 0
-
-            map<float, line>  lineMap = map.new<float, line>()
-            map<float, color> colMap  = map.new<float, color>()
-            array<float> levelOrder  = array.new<float>()
-
+        if firstBuild and array.size(lvOnVal) == 0
+            // активные уровни и цвета — один раз за запуск
             for i = 0 to array.size(lvVal) - 1
                 if array.get(lvOn, i)
-                    float lv = array.get(lvVal, i)
-                    float px = fibLog and logOk ? a1y * math.pow(a2y / a1y, lv) : a1y + diff * lv
-                    color cl = useOneColor ? fibOneColor : array.get(lvCol, i)
+                    array.push(lvOnVal, array.get(lvVal, i))
+                    array.push(lvOnCol, useOneColor ? fibOneColor : array.get(lvCol, i))
 
-                    line nl = line.new(x1=a1x, y1=px, x2=a2x, y2=px, color=cl, style=fibLevelStyle, width=fibLevelWidth, extend=fibExtend)
-                    array.push(fibLines, nl)
-                    array.push(levelOrder, lv)
-                    map.put(lineMap, lv, nl)
-                    map.put(colMap, lv, cl)
+        float lvlDiff = a2y - a1y
+        bool  logOk   = a1y > 0 and a2y > 0
 
-                    // текст метки: "0,236 (71,94)"
-                    string txt = ""
-                    if showFibLevels and showFibPrices
-                        txt := str.tostring(lv, "#.###") + " (" + str.tostring(px, format.mintick) + ")"
-                    else if showFibLevels
-                        txt := str.tostring(lv, "#.###")
-                    else if showFibPrices
-                        txt := str.tostring(px, format.mintick)
-                    if fibComma
-                        txt := str.replace(txt, ".", ",")
+        // линия тренда
+        if firstBuild and showTrendLine
+            fibTrendLine := line.new(x1=a1x, y1=a1y, x2=a2x, y2=a2y, color=trendLineColor, width=trendLineWidth, extend=fibExtend)
+        else if not na(fibTrendLine)
+            line.set_xy1(fibTrendLine, a1x, a1y)
+            line.set_xy2(fibTrendLine, a2x, a2y)
 
-                    if str.length(txt) > 0
-                        int    lx  = fibLabelPos == "Слева" ? a1x : fibLabelPos == "По центру" ? int(math.round((a1x + a2x) / 2.0)) : fibLabelPos == "Край графика" ? bar_index + fibLabelPad : a2x
-                        string lst = fibLabelPos == "Слева" ? label.style_label_right : fibLabelPos == "По центру" ? label.style_label_center : label.style_label_left
-                        label lbl = label.new(x=lx, y=px, text=txt, style=lst, color=color.new(cl, 100), textcolor=cl, size=fibTextSize)
-                        array.push(fibLabels, lbl)
+        // позиция меток считается один раз на перерисовку, а не на каждый уровень
+        int lblX = fibLabelLeft ? a1x : fibLabelCenter ? int(math.round((a1x + a2x) / 2.0)) : fibLabelEdge ? bar_index + fibLabelPad : a2x
 
-            // полосы между соседними уровнями (цвет — как в TV: по цвету нижнего уровня)
-            if showFibBg and array.size(levelOrder) > 1
-                array<float> ord = array.copy(levelOrder)
-                array.sort(ord)
-                for i = 0 to array.size(ord) - 2
-                    float loV = array.get(ord, i)
-                    float hiV = array.get(ord, i + 1)
-                    line  lLo = map.get(lineMap, loV)
-                    line  lHi = map.get(lineMap, hiV)
-                    color bc  = map.get(colMap, hiV)
-                    if not na(lLo) and not na(lHi)
-                        if na(bc)
-                            bc := fibOneColor
-                        linefill f = linefill.new(lLo, lHi, color.new(bc, fibBgTransp))
-                        array.push(fibFills, f)
+        for i = 0 to array.size(lvOnVal) - 1
+            float lv = array.get(lvOnVal, i)
+            float px = fibLog and logOk ? a1y * math.pow(a2y / a1y, lv) : a1y + lvlDiff * lv
+            color cl = array.get(lvOnCol, i)
 
-            fibC1X := a1x
-            fibC1Y := a1y
-            fibC2X := a2x
-            fibC2Y := a2y
+            if firstBuild
+                array.push(fibLines, line.new(x1=a1x, y1=px, x2=a2x, y2=px, color=cl, style=fibLevelStyle, width=fibLevelWidth, extend=fibExtend))
+            else
+                line l = array.get(fibLines, i)
+                line.set_xy1(l, a1x, px)
+                line.set_xy2(l, a2x, px)
+
+            if wantFibText
+                string txt = ""
+                if showFibLevels and showFibPrices
+                    txt := str.tostring(lv, "#.###") + " (" + str.tostring(px, format.mintick) + ")"
+                else if showFibLevels
+                    txt := str.tostring(lv, "#.###")
+                else
+                    txt := str.tostring(px, format.mintick)
+                if fibComma
+                    txt := str.replace(txt, ".", ",")
+
+                if firstBuild
+                    array.push(fibLabels, label.new(x=lblX, y=px, text=txt, style=fibLabelStyleStr, color=color.new(cl, 100), textcolor=cl, size=fibTextSize))
+                else
+                    label lb = array.get(fibLabels, i)
+                    label.set_xy(lb, lblX, px)
+                    label.set_text(lb, txt)
+
+        // полосы строятся один раз; linefill сам следует за линиями
+        if firstBuild and showFibBg and array.size(lvOnVal) > 1
+            array<float> ord = array.copy(lvOnVal)
+            array.sort(ord)
+            for i = 0 to array.size(ord) - 2
+                float loV = array.get(ord, i)
+                float hiV = array.get(ord, i + 1)
+                int   iLo = array.indexof(lvOnVal, loV)
+                int   iHi = array.indexof(lvOnVal, hiV)
+                if not na(iLo) and not na(iHi)
+                    color bc = array.get(lvOnCol, iHi)
+                    array.push(fibFills, linefill.new(array.get(fibLines, iLo), array.get(fibLines, iHi), color.new(bc, fibBgTransp)))
+
+        fibC1X := a1x
+        fibC1Y := a1y
+        fibC2X := a2x
+        fibC2Y := a2y
 
 // ==========================================
 // 7. ФОНОВЫЕ ЗОНЫ ТРЕНДА
