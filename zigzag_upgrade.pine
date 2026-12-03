@@ -1,14 +1,52 @@
 //@version=6
+// ============================================================================
+//  ИНДИКАТОР: локальные экстремумы (зигзаг) + BOS/ChoCH (структура) + Fib
+// ----------------------------------------------------------------------------
+//  РАЗДЕЛЫ
+//    1. Зигзаг      — вершины по пивотам, непрерывная линия, фильтр мелких ног.
+//    2. Структура   — BOS/ChoCH по СВОИМ свингам, с зигзагом не связанным.
+//    3. IDM         — проверка, что мелкий свинг реально снят проколом.
+//    4. Fib         — уровни, полосы, метки; объекты создаются один раз.
+//    5. Зоны/алерты — фон по структуре и объявления сигналов.
+//
+//  ПРИНЦИПЫ
+//    * нет обращения к будущим данным: пивот подтверждается через N баров;
+//    * структура и зигзаг — два независимых масштаба свингов;
+//    * события структуры считаются только по закрытому бару;
+//    * объекты графики переиспользуются, а не пересоздаются на каждом тике.
+// ============================================================================
 indicator("Локальные экстремумы + BOS/ChoCH + Fib v6", overlay = true, max_lines_count = 500, max_labels_count = 500)
 
-// ==========================================
-// ВХОДНЫЕ ПАРАМЕТРЫ
-// ==========================================
-grp_detect = "Настройки поиска экстремумов"
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: ЗИГЗАГ
+// ============================================================================
+// Окно пивота: сколько баров слева и справа должны быть ниже (для максимума)
+// или выше (для минимума). Правая сторона одновременно является задержкой
+// подтверждения вершины в барах.
+// ============================================================================
+grp_detect = "Зигзаг: поиск экстремумов"
 leftBars   = input.int(3, "Баров слева (Left Bars)", minval = 1, group = grp_detect)
 rightBars  = input.int(3, "Баров справа (Right Bars)", minval = 1, group = grp_detect)
 srcMode    = input.string("Тень свечи (High/Low)", "Привязка линий", options = ["Тень свечи (High/Low)", "Тело свечи (Open/Close)"], group = grp_detect)
 
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: ФИЛЬТР МЕЛКИХ НОГ ЗИГЗАГА
+// ============================================================================
+// Новая нога принимается, только если откат от текущей вершины превышает порог.
+// Аналог параметра Deviation у классических зигзагов: убирает «пилу» из мелких
+// свингов, из-за которой линия дробится и ноги непригодны для коррекции.
+// ============================================================================
+grp_zzf = "Зигзаг: фильтр мелких ног"
+zzFilterMode = input.string("Нет", "Фильтр отката", options = ["Нет", "ATR", "Процент"], group = grp_zzf, tooltip = "Новая нога принимается, только если откат от текущей вершины больше порога")
+zzFilterATR  = input.float(1.0, "Мин. откат, × ATR(14)", minval = 0.0, step = 0.1, group = grp_zzf)
+zzFilterPct  = input.float(0.5, "Мин. откат, %", minval = 0.0, step = 0.1, group = grp_zzf)
+
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: СТИЛЬ ЛИНИЙ ЗИГЗАГА
+// ============================================================================
+// Цвет и стиль задаются отдельно для ног, заканчивающихся максимумом
+// и минимумом: так восходящие и нисходящие участки визуально различаются.
+// ============================================================================
 grp_style_high = "Стиль линии максимумов (High)"
 showHighLine   = input.bool(true, "Показывать линию максимумов", group = grp_style_high)
 highLineColor  = input.color(color.green, "Цвет", group = grp_style_high)
@@ -21,6 +59,13 @@ lowLineColor   = input.color(color.red, "Цвет", group = grp_style_low)
 lowLineStyleStr = input.string("Сплошная", "Стиль", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_style_low)
 lowLineWidth   = input.int(1, "Толщина", minval = 1, maxval = 4, group = grp_style_low)
 
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: ОБЩИЕ НАСТРОЙКИ ОТОБРАЖЕНИЯ
+// ============================================================================
+// Режим «Две линии» ведёт отдельные каналы по максимумам и минимумам,
+// режим «Зигзаг» — одну непрерывную ломаную с вершинами A → B.
+// Зоны могут строиться по направлению структуры либо по текущей ноге.
+// ============================================================================
 grp_style  = "Общие настройки"
 lineMode   = input.string("Одна линия (Зигзаг)", "Режим линий", options = ["Две линии (Max/Min)", "Одна линия (Зигзаг)"], group = grp_style)
 showExtLabels = input.bool(true, "Показывать подписи цен", group = grp_style)
@@ -29,52 +74,90 @@ showZones  = input.bool(false, "Показывать зоны тренда", gro
 zoneOpacity= input.int(90, "Прозрачность зон", minval = 0, maxval = 100, group = grp_style)
 zoneSource = input.string("Структура (BOS/ChoCH)", "Источник зон", options = ["Структура (BOS/ChoCH)", "Направление ноги"], group = grp_style)
 
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: ПРОДОЛЖЕНИЕ ТРЕНДА
+// ============================================================================
+// Линейная проекция последней ноги. Длина ограничена 500 барами — дальше
+// объекты в будущую область не отрисовываются.
+// ============================================================================
 grp_ext    = "Продолжение тренда"
 showExtrap = input.bool(true, "Показывать продолжение", group = grp_ext)
 extendLen  = input.int(30, "Длина продолжения", minval = 1, maxval = 500, group = grp_ext)
 
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: ДЕЛЬТА МЕЖДУ ВЕРШИНАМИ
+// ============================================================================
+// Разница цен и/или времени между соседними вершинами. Показывается во
+// всплывающей подсказке подписи, чтобы не загромождать график.
+// ============================================================================
 grp_diff   = "Разница (Delta)"
 showPriceDiff = input.bool(false, "Показывать разницу цен", group = grp_diff)
 showTimeDiff  = input.bool(false, "Показывать разницу времени", group = grp_diff)
 
-// --- BOS / ChoCH ---
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: СТРУКТУРА РЫНКА (BOS / CHOCH)
+// ============================================================================
+// Структура работает на собственных свингах и не зависит от параметров
+// зигзага. Внешний слой задаёт контекст тренда, внутренний — мелкие события
+// внутри импульса, которые используются для поиска входа.
+// ============================================================================
 grp_bos = "BOS / ChoCH (Структура рынка)"
 showBOS    = input.bool(true, "Показывать BOS", group = grp_bos)
 showChoCH  = input.bool(true, "Показывать ChoCH", group = grp_bos)
-bosSourceMode = input.string("По закрытию (Тело)", "Расчет пробоя", options = ["По закрытию (Тело)", "По теням (High/Low)"], group = grp_bos)
 
-// 1) иерархия свингов
-useStructHierarchy = input.bool(true, "Иерархия свингов для структуры", group = grp_bos, tooltip = "Вкл: структура считается по свингам крупнее зигзага. Выкл: по тем же свингам, что и зигзаг")
-structMult = input.int(3, "Крупный свинг (× left/right Bars)", minval = 1, maxval = 10, group = grp_bos)
+grp_bos_src = "BOS / ChoCH: свинги структуры"
+structLeftBars  = input.int(9, "Внешняя структура: баров слева", minval = 1, maxval = 200, group = grp_bos_src, tooltip = "Окно подтверждения свинга структуры. Не связано с зигзагом")
+structRightBars = input.int(9, "Внешняя структура: баров справа", minval = 1, maxval = 200, group = grp_bos_src, tooltip = "Одновременно это задержка подтверждения свинга в барах")
+structSrcMode   = input.string("По теням (High/Low)", "Уровни структуры по", options = ["По теням (High/Low)", "По закрытию (Close)"], group = grp_bos_src)
 
-// 2) второй уровень структуры
-showInternal = input.bool(false, "Второй уровень структуры (внутренняя)", group = grp_bos)
-internalMult = input.int(1, "Окно внутренней структуры (× left/right Bars)", minval = 1, maxval = 10, group = grp_bos)
-intTransp    = input.int(40, "Прозрачность внутренней структуры", minval = 0, maxval = 90, group = grp_bos)
+grp_bos_int = "BOS / ChoCH: внутренняя структура"
+showInternal = input.bool(false, "Второй уровень структуры (внутренняя)", group = grp_bos_int)
+intLeftBars  = input.int(4, "Внутренняя: баров слева", minval = 1, maxval = 200, group = grp_bos_int)
+intRightBars = input.int(4, "Внутренняя: баров справа", minval = 1, maxval = 200, group = grp_bos_int)
+intTransp    = input.int(40, "Прозрачность внутренней структуры", minval = 0, maxval = 90, group = grp_bos_int)
 
-// 3) линия события
-showStructLine = input.string("Горизонтальная", "Линия события", options = ["Горизонтальная", "Вертикальная", "Обе"], group = grp_bos)
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: ПРАВИЛА ПРОБОЯ
+// ============================================================================
+// Триггер — закрытие за уровнем либо прокол тенью. Дополнительно требуется
+// минимальный прокол в тиках и импульс: тело бара пробоя не меньше доли ATR.
+// Первый пробой без истории направления помечается как BOS, а не остаётся
+// безымянным.
+// ============================================================================
+grp_bos_rules = "BOS / ChoCH: правила пробоя"
+bosSourceMode   = input.string("По закрытию (Тело)", "Триггер пробоя", options = ["По закрытию (Тело)", "По теням (High/Low)"], group = grp_bos_rules)
+firstBreakAsBos = input.bool(true, "Первый пробой помечать как BOS", group = grp_bos_rules, tooltip = "Если выключено, первый пробой вообще не подписывается")
+minPenTicks     = input.float(0.0, "Мин. прокол уровня, тиков", minval = 0.0, step = 1.0, group = grp_bos_rules)
+useDisp         = input.bool(true, "Фильтр импульса пробоя (тело бара)", group = grp_bos_rules)
+dispMult        = input.float(0.5, "Мин. тело бара, × ATR(14)", minval = 0.0, step = 0.05, group = grp_bos_rules)
 
-// 4) где подпись
-bosLabelLoc = input.string("На уровне свинга", "Где подпись", options = ["На уровне свинга", "У свечи пробоя"], group = grp_bos)
-labelTextMode = input.string("BOS / CHoCH", "Текст подписи", options = ["BOS / CHoCH", "BOS/CHoCH + Demand/Supply"], group = grp_bos)
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: ОТОБРАЖЕНИЕ СТРУКТУРЫ
+// ============================================================================
+// Событие можно показывать горизонталью (что пробито), вертикалью (когда)
+// или обоими вариантами. Подпись ставится на уровне свинга либо у свечи
+// пробоя. IDM добавляет к подписи снятый мелкий свинг и число баров до пробоя.
+// ============================================================================
+grp_bos_vis = "BOS / ChoCH: отображение"
+showStructLine = input.string("Горизонтальная", "Линия события", options = ["Горизонтальная", "Вертикальная", "Обе"], group = grp_bos_vis)
+bosLabelLoc    = input.string("На уровне свинга", "Где подпись", options = ["На уровне свинга", "У свечи пробоя"], group = grp_bos_vis)
+labelTextMode  = input.string("BOS / CHoCH", "Текст подписи", options = ["BOS / CHoCH", "BOS/CHoCH + Demand/Supply"], group = grp_bos_vis)
+showIDM        = input.bool(false, "Помечать IDM (inducement)", group = grp_bos_vis, tooltip = "К подписи добавляется снятый мелкий свинг: + IDM (n), n — баров от свинга до пробоя")
+idmShowUnconfirmed = input.bool(false, "Показывать и неснятые IDM (знак ?)", group = grp_bos_vis)
+showBosLabels  = input.bool(true, "Показывать текст на линиях", group = grp_bos_vis)
+bosUpColor = input.color(color.green, "Цвет BOS (Вверх)", group = grp_bos_vis)
+bosDnColor = input.color(color.red, "Цвет BOS (Вниз)", group = grp_bos_vis)
+chochColor = input.color(color.orange, "Цвет ChoCH", group = grp_bos_vis)
+bosStyle   = input.string("Пунктирная", "Стиль линий BOS/ChoCH", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_bos_vis)
+bosWidth   = input.int(2, "Толщина линий BOS/ChoCH", minval = 1, maxval = 4, group = grp_bos_vis)
 
-// 5) IDM
-showIDM = input.bool(false, "Помечать IDM (inducement)", group = grp_bos, tooltip = "К подписи добавляется последний мелкий свинг перед пробоем: + IDM (n), где n — баров от свинга до пробоя. Показывается только если свинг реально снят проколом тенями")
-idmShowUnconfirmed = input.bool(false, "Показывать и неснятые IDM (знак ?)", group = grp_bos, tooltip = "Если включено, неснятые свинги помечаются как IDM? (n)")
-
-useDisp    = input.bool(true, "Фильтр импульса пробоя (тело бара)", group = grp_bos)
-dispMult   = input.float(0.5, "Мин. тело бара, × ATR(14)", minval = 0.0, step = 0.05, group = grp_bos)
-showBosLabels = input.bool(true, "Показывать текст на линиях", group = grp_bos)
-bosUpColor = input.color(color.green, "Цвет BOS (Вверх)", group = grp_bos)
-bosDnColor = input.color(color.red, "Цвет BOS (Вниз)", group = grp_bos)
-chochColor = input.color(color.orange, "Цвет ChoCH", group = grp_bos)
-bosStyle   = input.string("Пунктирная", "Стиль линий BOS/ChoCH", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_bos)
-bosWidth   = input.int(2, "Толщина линий BOS/ChoCH", minval = 1, maxval = 4, group = grp_bos)
-
-// ==========================================
-// ФИБОНАЧЧИ
-// ==========================================
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: КОРРЕКЦИЯ ФИБОНАЧЧИ
+// ============================================================================
+// Якоря берутся из диапазона (максимум/минимум за N баров или за время)
+// либо из последней ноги зигзага. Режим обновления позволяет «заморозить»
+// уровни на момент включения, чтобы они не менялись при новых экстремумах.
+// ============================================================================
 grp_fib = "Fib: основа"
 showFib = input.bool(false, "Показывать коррекцию Фибоначчи", group = grp_fib)
 fibSource = input.string("Диапазон (Max/Min)", "Источник", options = ["Диапазон (Max/Min)", "Последняя нога зигзага"], group = grp_fib)
@@ -83,6 +166,13 @@ rangeMode = input.string("По времени", "Диапазон задават
 fibRange = input.string("3 часа", "Диапазон по времени", options = ["5 минут", "10 минут", "15 минут", "30 минут", "45 минут", "1 час", "3 часа", "6 часов", "12 часов", "24 часа"], group = grp_fib)
 rangeBars = input.int(100, "Диапазон в барах", minval = 2, group = grp_fib)
 
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: СТИЛЬ ФИБОНАЧЧИ
+// ============================================================================
+// Уровни можно рисовать своим цветом у каждого значения либо одним общим.
+// Полосы между соседними уровнями окрашиваются цветом более глубокого из них.
+// Метки ставятся у якоря, посередине или у правого края области построения.
+// ============================================================================
 grp_fib_style = "Fib: стиль"
 fibLevelStyleStr = input.string("Сплошная", "Стиль линий уровней", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_fib_style)
 fibLevelWidth = input.int(1, "Толщина линий уровней", minval = 1, maxval = 4, group = grp_fib_style)
@@ -103,6 +193,13 @@ fibTextSize = input.string("small", "Размер шрифта", options = ["tin
 fibComma = input.bool(true, "Десятичная запятая в метках", group = grp_fib_style)
 fibLog = input.bool(false, "Уровни по лог. шкале", group = grp_fib_style)
 
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: УРОВНИ ФИБОНАЧЧИ
+// ============================================================================
+// Двенадцать независимых слотов: включение, значение, цвет. Значения можно
+// менять как угодно — порядок построения определяется сортировкой, а не
+// порядком слотов.
+// ============================================================================
 grp_fib_lv = "Fib: уровни"
 lv1On  = input.bool(true,  "01", inline = "l1",  group = grp_fib_lv)
 lv1Val = input.float(0.0,  "",   inline = "l1",  step = 0.001, group = grp_fib_lv)
@@ -152,9 +249,13 @@ lv12On  = input.bool(false, "12", inline = "l12", group = grp_fib_lv)
 lv12Val = input.float(4.236, "",  inline = "l12", step = 0.001, group = grp_fib_lv)
 lv12Col = input.color(color.olive, "", inline = "l12", group = grp_fib_lv)
 
-// ==========================================
-// СТИЛИ И ИСТОЧНИКИ ДАННЫХ
-// ==========================================
+// ============================================================================
+//  ПОДГОТОВКА: СТИЛИ, ФЛАГИ, ИСТОЧНИКИ
+// ============================================================================
+// Текстовые настройки переводятся в константы стилей один раз за запуск.
+// Булевы флаги выносятся наверх, чтобы не сравнивать строки многократно
+// в каждом блоке и на каждом баре.
+// ============================================================================
 string highLineStyle = highLineStyleStr == "Пунктирная" ? line.style_dashed : highLineStyleStr == "Точечная" ? line.style_dotted : line.style_solid
 string lowLineStyle  = lowLineStyleStr  == "Пунктирная" ? line.style_dashed : lowLineStyleStr  == "Точечная" ? line.style_dotted : line.style_solid
 string bosLineStyle  = bosStyle == "Пунктирная" ? line.style_dashed : bosStyle == "Точечная" ? line.style_dotted : line.style_solid
@@ -169,48 +270,60 @@ bool fibLabelCenter = fibLabelPos == "По центру"
 bool fibLabelEdge   = fibLabelPos == "Край графика"
 string fibLabelStyleStr = fibLabelLeft ? label.style_label_right : fibLabelCenter ? label.style_label_center : label.style_label_left
 
+// ============================================================================
+//  ПОДГОТОВКА: ИСТОЧНИКИ ДАННЫХ
+// ============================================================================
+// Источник зигзага задаётся отдельно от источника структуры: зигзаг может
+// строиться по телам, а уровни структуры — по теням (и наоборот).
+// Триггер пробоя настраивается независимо от базы уровней.
+// ============================================================================
 bool  useBody  = srcMode == "Тело свечи (Open/Close)"
 float srcHigh  = useBody ? math.max(open, close) : high
 float srcLow   = useBody ? math.min(open, close) : low
+
+bool  structByClose = structSrcMode == "По закрытию (Close)"
+float structHiSrc   = structByClose ? close : high
+float structLoSrc   = structByClose ? close : low
 
 bool  bosUseWicks = bosSourceMode == "По теням (High/Low)"
 float bosSrcHigh  = bosUseWicks ? high : close
 float bosSrcLow   = bosUseWicks ? low : close
 
-// --- пивоты зигзага ---
+// ============================================================================
+//  ПОДГОТОВКА: ФИЛЬТРЫ И ПИВОТЫ
+// ============================================================================
+// Пивот возвращает значение источника в точке экстремума, но становится
+// доступен только спустя N баров — обращения к будущим данным нет.
+// Дополнительно считаются экстремумы внутри окна подтверждения: они нужны,
+// чтобы стартовая точка «живой» ноги сразу попадала в фактический экстремум.
+// ============================================================================
+float atrVal  = ta.atr(14)
+float barBody = math.abs(close - open)
+bool  dispOk  = not useDisp or (not na(atrVal) and barBody >= dispMult * atrVal)
+float minPen  = minPenTicks * syminfo.mintick
+
 float ph = ta.pivothigh(srcHigh, leftBars, rightBars)
 float pl = ta.pivotlow(srcLow, leftBars, rightBars)
 
-// экстремумы внутри окна подтверждения (для «живой» ноги)
 float winHH  = ta.highest(srcHigh, rightBars + 1)
 int   winHHo = ta.highestbars(srcHigh, rightBars + 1)
 float winLL  = ta.lowest(srcLow, rightBars + 1)
 int   winLLo = ta.lowestbars(srcLow, rightBars + 1)
 
-// --- пивоты структуры (всегда по теням) ---
-int structLeft  = useStructHierarchy ? leftBars * structMult : leftBars
-int structRight = useStructHierarchy ? rightBars * structMult : rightBars
-float phS = ta.pivothigh(high, structLeft, structRight)
-float plS = ta.pivotlow(low, structLeft, structRight)
+float phS = ta.pivothigh(structHiSrc, structLeftBars, structRightBars)
+float plS = ta.pivotlow(structLoSrc, structLeftBars, structRightBars)
+float phI = ta.pivothigh(structHiSrc, intLeftBars, intRightBars)
+float plI = ta.pivotlow(structLoSrc, intLeftBars, intRightBars)
 
-// --- пивоты внутренней структуры ---
-int intLeft  = leftBars * internalMult
-int intRight = rightBars * internalMult
-float phI = ta.pivothigh(high, intLeft, intRight)
-float plI = ta.pivotlow(low, intLeft, intRight)
-
-// высота вертикальной линии события
 float vLineHi = ta.highest(high, 300)
 float vLineLo = ta.lowest(low, 300)
 
-// --- фильтр импульса ---
-float atrVal  = ta.atr(14)
-float barBody = math.abs(close - open)
-bool  dispOk  = not useDisp or (not na(atrVal) and barBody >= dispMult * atrVal)
-
-// ==========================================
-// СОСТОЯНИЕ
-// ==========================================
+// ============================================================================
+//  СОСТОЯНИЕ: РЕЖИМ «ДВЕ ЛИНИИ»
+// ============================================================================
+// Хранятся последняя и предыдущая вершины каждого типа, их время и подписи.
+// Значения живут между барами (var), начальное значение задаётся однократно.
+// ============================================================================
 var int    lastHighX = na
 var float  lastHighY = na
 var int    prevHighX = na
@@ -232,7 +345,13 @@ var line rtLowLine   = na
 var line extHighLine = na
 var line extLowLine  = na
 
-// --- вершины зигзага ---
+// ============================================================================
+//  СОСТОЯНИЕ: ВЕРШИНЫ ЗИГЗАГА
+// ============================================================================
+// A — предыдущая вершина, B — последняя. Тип вершины: 1 — максимум,
+// -1 — минимум, 0 — вершин ещё нет. Последний отрезок хранится отдельно,
+// чтобы при переносе вершины удалить именно его, а не всю линию.
+// ============================================================================
 var int    vAX = na
 var float  vAY = na
 var int    vBX = na
@@ -243,7 +362,12 @@ var string vBTooltip = ""
 var line   vSegLine = na
 var label  vBLabel = na
 
-// --- живая нога ---
+// ============================================================================
+//  СОСТОЯНИЕ: ЖИВАЯ НОГА
+// ============================================================================
+// Нога от последней вершины к накопленному противоположному экстремуму.
+// Кэш координат нужен, чтобы не вызывать обновление объекта без изменений.
+// ============================================================================
 var float legY = na
 var int   legX = na
 var line  legLine = na
@@ -254,7 +378,12 @@ var int   legCacheX2 = na
 var float legCacheY2 = na
 var int   legCacheT  = 0
 
-// --- внешняя структура ---
+// ============================================================================
+//  СОСТОЯНИЕ: ВНЕШНЯЯ СТРУКТУРА
+// ============================================================================
+// Направление тренда, текущие уровни свинга и признаки «уровень уже пробит»:
+// после пробоя уровень считается израсходованным до появления нового свинга.
+// ============================================================================
 var int   trendDir = 0
 var float swingHighPrice = na
 var float swingLowPrice  = na
@@ -263,7 +392,12 @@ var int   swingLowBar  = na
 var bool  highBroken = false
 var bool  lowBroken  = false
 
-// --- внутренняя структура ---
+// ============================================================================
+//  СОСТОЯНИЕ: ВНУТРЕННЯЯ СТРУКТУРА
+// ============================================================================
+// Параллельная машина состояний: своё направление, свои уровни и свои
+// признаки пробоя. С внешней структурой напрямую не пересекается.
+// ============================================================================
 var int   trendDirI = 0
 var float iHighPrice = na
 var float iLowPrice  = na
@@ -272,15 +406,25 @@ var int   iLowBar  = na
 var bool  iHighBroken = false
 var bool  iLowBroken  = false
 
-// --- последние мелкие свинги и их снятие (IDM) ---
+// ============================================================================
+//  СОСТОЯНИЕ: МЕЛКИЕ СВИНГИ И ИХ СНЯТИЕ
+// ============================================================================
+// Для IDM хранятся последний мелкий максимум и минимум, а также бар, на
+// котором каждый из них был пробит тенями. Новый свинг сбрасывает признак.
+// ============================================================================
 var float lastMinorHigh  = na
 var int   lastMinorHighX = na
-var int   highSweptX     = na   // бар, на котором lastMinorHigh пробит вверх тенями
+var int   highSweptX     = na
 var float lastMinorLow   = na
 var int   lastMinorLowX  = na
-var int   lowSweptX      = na   // бар, на котором lastMinorLow пробит вниз тенями
+var int   lowSweptX      = na
 
-// --- фибоначчи ---
+// ============================================================================
+//  СОСТОЯНИЕ: ФИБОНАЧЧИ
+// ============================================================================
+// Массивы объектов, список активных уровней (собирается однократно) и кэш
+// геометрии: перерисовка выполняется только при смене якорей.
+// ============================================================================
 var array<line>      fibLines   = array.new<line>()
 var array<label>     fibLabels  = array.new<label>()
 var array<linefill>  fibFills   = array.new<linefill>()
@@ -304,15 +448,22 @@ var int      staticLowX  = na
 var float    staticLowY  = na
 var string   lastFibRange = ""
 
+// ============================================================================
+//  СОСТОЯНИЕ: ФЛАГИ СИГНАЛОВ
+// ============================================================================
+// Пересчитываются на каждом баре и передаются в объявления сигналов.
+// ============================================================================
 bool alertBosUp    = false
 bool alertBosDn    = false
 bool alertChoch    = false
 bool alertHighVert = false
 bool alertLowVert  = false
 
-// ==========================================
-// ХЕЛПЕРЫ
-// ==========================================
+// ============================================================================
+//  ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+// ============================================================================
+// Текст дельты между соседними вершинами: цена и/или время в минутах.
+// ============================================================================
 get_delta_text(float pDiff, int tDiff) =>
     string res = ""
     if showPriceDiff
@@ -323,7 +474,14 @@ get_delta_text(float pDiff, int tDiff) =>
         res := res + str.tostring(tDiff) + " мин."
     res
 
-// IDM: суффикс показывается только если мелкий свинг реально снят (прокол тенями)
+// ============================================================================
+//  ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ: IDM
+// ============================================================================
+// Суффикс добавляется только к подтверждённому событию: мелкий свинг должен
+// быть реально снят проколом. Для пробоя вверх приманка — последний мелкий
+// минимум, для пробоя вниз — последний мелкий максимум. Число в подписи —
+// расстояние в барах от свинга до бара пробоя.
+// ============================================================================
 get_idm_text(bool up) =>
     string s = ""
     if showIDM
@@ -332,7 +490,6 @@ get_idm_text(bool up) =>
         if not na(swx) and bar_index > swx
             float lvl   = up ? lastMinorLow : lastMinorHigh
             bool  swept = not na(swp)
-            // снятие тем же баром, что и пробой
             if not swept and not na(lvl)
                 swept := up ? low < lvl : high > lvl
             int n = bar_index - swx
@@ -342,7 +499,13 @@ get_idm_text(bool up) =>
                 s := " IDM? (" + str.tostring(n) + ")"
     s
 
-// отрисовка события структуры (внешней или внутренней)
+// ============================================================================
+//  ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ: ОТРИСОВКА СОБЫТИЯ СТРУКТУРЫ
+// ============================================================================
+// Рисует вертикаль (момент), горизонталь (уровень) и подпись. Внутренние
+// события выводятся с прозрачностью, чтобы отличать их от внешних.
+// Варианты подписи: классические BOS/CHoCH либо терминология Demand/Supply.
+// ============================================================================
 drawStructEvent(bool up, bool isBos, float level, int swingBar, bool internal) =>
     color baseCol = isBos ? (up ? bosUpColor : bosDnColor) : chochColor
     color col     = internal ? color.new(baseCol, intTransp) : baseCol
@@ -368,14 +531,19 @@ drawStructEvent(bool up, bool isBos, float level, int swingBar, bool internal) =
             label.new(x=midX, y=level, text=txt, style=label.style_label_center, color=lblCol, textcolor=color.white, size=size.small)
     true
 
-// ==========================================
-// 1. СТРУКТУРА РЫНКА (BOS / CHOCH)
-// ==========================================
+// ============================================================================
+//  1. СТРУКТУРА РЫНКА: ВНЕШНИЕ СОБЫТИЯ
+// ============================================================================
+// Событие засчитывается только на закрытом баре, чтобы сигнал не появлялся
+// и не исчезал внутри бара. Дополнительно требуется прокол уровня на
+// заданное число тиков и импульс: тело бара пробоя не меньше доли ATR.
+// BOS — пробой по направлению текущего тренда, ChoCH — против него.
+// После пробоя уровень израсходован до формирования нового свинга.
+// ============================================================================
 bool confirmed = barstate.isconfirmed
 
-// ---- внешняя структура ----
-if confirmed and not na(swingHighPrice) and not na(swingHighBar) and not highBroken and bosSrcHigh > swingHighPrice and dispOk
-    bool isBos    = trendDir == 1
+if confirmed and not na(swingHighPrice) and not na(swingHighBar) and not highBroken and bosSrcHigh > swingHighPrice + minPen and dispOk
+    bool isBos    = firstBreakAsBos ? trendDir >= 0 : trendDir == 1
     bool needDraw = isBos ? showBOS : (trendDir != 0 and showChoCH)
     if isBos
         alertBosUp := true
@@ -386,8 +554,8 @@ if confirmed and not na(swingHighPrice) and not na(swingHighBar) and not highBro
     trendDir   := 1
     highBroken := true
 
-if confirmed and not na(swingLowPrice) and not na(swingLowBar) and not lowBroken and bosSrcLow < swingLowPrice and dispOk
-    bool isBos    = trendDir == -1
+if confirmed and not na(swingLowPrice) and not na(swingLowBar) and not lowBroken and bosSrcLow < swingLowPrice - minPen and dispOk
+    bool isBos    = firstBreakAsBos ? trendDir <= 0 : trendDir == -1
     bool needDraw = isBos ? showBOS : (trendDir != 0 and showChoCH)
     if isBos
         alertBosDn := true
@@ -398,53 +566,73 @@ if confirmed and not na(swingLowPrice) and not na(swingLowBar) and not lowBroken
     trendDir  := -1
     lowBroken := true
 
-// ---- внутренняя структура ----
-if showInternal and confirmed and not na(iHighPrice) and not na(iHighBar) and not iHighBroken and bosSrcHigh > iHighPrice and dispOk
-    bool isBos    = trendDirI == 1
+// ============================================================================
+//  1. СТРУКТУРА РЫНКА: ВНУТРЕННИЕ СОБЫТИЯ
+// ============================================================================
+// Тот же движок, но на собственном, более мелком масштабе свингов.
+// Внутренние события не участвуют в зонах и сигналах оповещения — они
+// служат контекстом для входа внутри внешнего тренда.
+// ============================================================================
+if showInternal and confirmed and not na(iHighPrice) and not na(iHighBar) and not iHighBroken and bosSrcHigh > iHighPrice + minPen and dispOk
+    bool isBos    = firstBreakAsBos ? trendDirI >= 0 : trendDirI == 1
     bool needDraw = isBos ? showBOS : (trendDirI != 0 and showChoCH)
     if needDraw
         bool drawn = drawStructEvent(true, isBos, iHighPrice, iHighBar, true)
     trendDirI   := 1
     iHighBroken := true
 
-if showInternal and confirmed and not na(iLowPrice) and not na(iLowBar) and not iLowBroken and bosSrcLow < iLowPrice and dispOk
-    bool isBos    = trendDirI == -1
+if showInternal and confirmed and not na(iLowPrice) and not na(iLowBar) and not iLowBroken and bosSrcLow < iLowPrice - minPen and dispOk
+    bool isBos    = firstBreakAsBos ? trendDirI <= 0 : trendDirI == -1
     bool needDraw = isBos ? showBOS : (trendDirI != 0 and showChoCH)
     if needDraw
         bool drawn = drawStructEvent(false, isBos, iLowPrice, iLowBar, true)
     trendDirI  := -1
     iLowBroken := true
 
-// ---- обновление уровней структуры ----
+// ============================================================================
+//  1. СТРУКТУРА РЫНКА: ОБНОВЛЕНИЕ УРОВНЕЙ
+// ============================================================================
+// Новый подтверждённый свинг становится действующим уровнем, признак
+// «пробит» снимается. Позиция свинга — это бар экстремума, а не бар
+// подтверждения, поэтому отступ равен правому окну.
+// ============================================================================
 if not na(phS)
     swingHighPrice := phS
-    swingHighBar   := bar_index - structRight
+    swingHighBar   := bar_index - structRightBars
     highBroken     := false
 
 if not na(plS)
     swingLowPrice := plS
-    swingLowBar   := bar_index - structRight
+    swingLowBar   := bar_index - structRightBars
     lowBroken     := false
 
 if not na(phI)
     iHighPrice  := phI
-    iHighBar    := bar_index - intRight
+    iHighBar    := bar_index - intRightBars
     iHighBroken := false
 
 if not na(plI)
     iLowPrice  := plI
-    iLowBar    := bar_index - intRight
+    iLowBar    := bar_index - intRightBars
     iLowBroken := false
 
-// ==========================================
-// 2. МАКСИМУМЫ
-// ==========================================
+// ============================================================================
+//  2. ЗИГЗАГ: ОБРАБОТКА МАКСИМУМОВ
+// ============================================================================
+// Правила приёма вершины:
+//   • первая вершина принимается всегда;
+//   • однотипная — только если экстремальнее; тогда вершина переносится,
+//     а последний отрезок перерисовывается, чтобы линия осталась непрерывной;
+//   • противоположного типа — только если движение от текущей вершины
+//     превышает порог фильтра отката.
+// После приёма вершины перезапускается «живая» нога: от новой вершины
+// к ближайшему противоположному экстремуму внутри окна подтверждения.
+// ============================================================================
 if not na(ph)
     int   px    = bar_index - rightBars
     int   pTime = time[rightBars]
     float pY    = ph
 
-    // последний мелкий максимум: новый свинг — снятие сбрасывается
     lastMinorHigh  := pY
     lastMinorHighX := px
     highSweptX     := na
@@ -453,8 +641,23 @@ if not na(ph)
     bool sameBar = not first and vBX == px
     bool same    = not first and vBT == 1
     bool better  = same and pY > vBY
-    bool replace = same and better
-    bool accept  = not sameBar and (first or not same or better)
+
+    float need = 0.0
+    if zzFilterMode == "ATR"
+        need := zzFilterATR * nz(atrVal, 0.0)
+    else if zzFilterMode == "Процент"
+        need := math.abs(nz(vBY, pY)) * zzFilterPct / 100.0
+
+    bool accept = false
+    if not sameBar
+        if first
+            accept := true
+        else if same
+            accept := better
+        else
+            accept := pY - vBY >= need
+
+    bool replace = accept and same and better
 
     if accept
         string tt = ""
@@ -507,6 +710,12 @@ if not na(ph)
             legLine := na
         legCacheX1 := na
 
+    // ========================================================================
+    //  2. ЗИГЗАГ: РЕЖИМ «ДВЕ ЛИНИИ» ПО МАКСИМУМАМ
+    // ========================================================================
+    // Альтернативное представление: отдельная линия соединяет только
+    // максимумы, без привязки к минимумам.
+    // ========================================================================
     if not zzMode
         string tt2 = ""
         if wantDelta
@@ -531,15 +740,17 @@ if not na(ph)
             line.delete(rtHighLine)
             rtHighLine := na
 
-// ==========================================
-// 3. МИНИМУМЫ
-// ==========================================
+// ============================================================================
+//  3. ЗИГЗАГ: ОБРАБОТКА МИНИМУМОВ
+// ============================================================================
+// Зеркальная логика предыдущего раздела: те же правила приёма вершины,
+// тот же перенос вершины и тот же фильтр отката.
+// ============================================================================
 if not na(pl)
     int   px    = bar_index - rightBars
     int   pTime = time[rightBars]
     float pY    = pl
 
-    // последний мелкий минимум: новый свинг — снятие сбрасывается
     lastMinorLow  := pY
     lastMinorLowX := px
     lowSweptX     := na
@@ -548,8 +759,23 @@ if not na(pl)
     bool sameBar = not first and vBX == px
     bool same    = not first and vBT == -1
     bool better  = same and pY < vBY
-    bool replace = same and better
-    bool accept  = not sameBar and (first or not same or better)
+
+    float need = 0.0
+    if zzFilterMode == "ATR"
+        need := zzFilterATR * nz(atrVal, 0.0)
+    else if zzFilterMode == "Процент"
+        need := math.abs(nz(vBY, pY)) * zzFilterPct / 100.0
+
+    bool accept = false
+    if not sameBar
+        if first
+            accept := true
+        else if same
+            accept := better
+        else
+            accept := vBY - pY >= need
+
+    bool replace = accept and same and better
 
     if accept
         string tt = ""
@@ -602,6 +828,9 @@ if not na(pl)
             legLine := na
         legCacheX1 := na
 
+    // ========================================================================
+    //  3. ЗИГЗАГ: РЕЖИМ «ДВЕ ЛИНИИ» ПО МИНИМУМАМ
+    // ========================================================================
     if not zzMode
         string tt2 = ""
         if wantDelta
@@ -626,20 +855,26 @@ if not na(pl)
             line.delete(rtLowLine)
             rtLowLine := na
 
-// ==========================================
-// 4. IDM: СНЯТИЕ МЕЛКИХ СВИНГОВ
-// ==========================================
-// прокол максимума вверх тенями (для медвежьей приманки)
+// ============================================================================
+//  4. IDM: СНЯТИЕ МЕЛКИХ СВИНГОВ
+// ============================================================================
+// Свинг считается снятым, если после его формирования цена пробила его
+// тенями. Для максимума — тенью вверх, для минимума — тенью вниз.
+// Запоминается самый свежий бар прокола; новый свинг сбрасывает признак.
+// ============================================================================
 if not na(lastMinorHighX) and bar_index > lastMinorHighX and not na(high) and high > lastMinorHigh
     highSweptX := bar_index
 
-// прокол минимума вниз тенями (для бычьей приманки)
 if not na(lastMinorLowX) and bar_index > lastMinorLowX and not na(low) and low < lastMinorLow
     lowSweptX := bar_index
 
-// ==========================================
-// 5. ЖИВАЯ НОГА
-// ==========================================
+// ============================================================================
+//  5. ЖИВАЯ НОГА: НАКОПЛЕНИЕ ЭКСТРЕМУМА
+// ============================================================================
+// Нога тянется от последней вершины к противоположному экстремуму и никогда
+// не разворачивается назад: для вершины-максимума ищется минимум, для
+// вершины-минимума — максимум.
+// ============================================================================
 if not na(vBY) and not na(legY)
     if vBT == 1
         if not na(srcLow) and srcLow < legY
@@ -650,9 +885,12 @@ if not na(vBY) and not na(legY)
             legY := srcHigh
             legX := bar_index
 
-// ==========================================
-// 6. РЕАЛЬНОЕ ВРЕМЯ И ПРОДОЛЖЕНИЕ
-// ==========================================
+// ============================================================================
+//  6. РЕАЛЬНОЕ ВРЕМЯ: РЕЖИМ «ДВЕ ЛИНИИ»
+// ============================================================================
+// Незакрытые линии обновляются на последнем баре. Объект создаётся один раз,
+// дальше меняются только его координаты.
+// ============================================================================
 if barstate.islast
     if not zzMode
         if showHighLine and not na(lastHighY)
@@ -680,6 +918,14 @@ if barstate.islast
         else if not na(rtLowLine)
             line.delete(rtLowLine)
             rtLowLine := na
+
+    // ========================================================================
+    //  6. РЕАЛЬНОЕ ВРЕМЯ: ЖИВАЯ НОГА ЗИГЗАГА
+    // ========================================================================
+    // Цвет определяется направлением ноги, а не типом предыдущей вершины:
+    // движение вверх — цвет максимумов, движение вниз — цвет минимумов.
+    // Обновляются только изменившиеся координаты.
+    // ========================================================================
     else
         bool canLeg = not na(vBY) and not na(legY) and not na(legX) and legX > vBX
         if canLeg
@@ -717,6 +963,12 @@ if barstate.islast
             line.delete(legLine)
             legLine := na
 
+    // ========================================================================
+    //  6. ПРОДОЛЖЕНИЕ ТРЕНДА
+    // ========================================================================
+    // Линейная проекция последней ноги на заданное число баров вперёд.
+    // Линия создаётся один раз и далее только перемещается.
+    // ========================================================================
     if not zzMode
         bool canExtHigh = showExtrap and showHighLine and not na(lastHighY) and not na(prevHighY) and not na(lastHighX) and not na(prevHighX) and lastHighX > prevHighX
         if canExtHigh
@@ -768,9 +1020,13 @@ if barstate.islast
             line.delete(extZLine)
             extZLine := na
 
-// ==========================================
-// 7. КОРРЕКЦИЯ ФИБОНАЧЧИ
-// ==========================================
+// ============================================================================
+//  7. ФИБОНАЧЧИ: ПОДГОТОВКА ДИАПАЗОНА
+// ============================================================================
+// Диапазон задаётся либо напрямую количеством баров, либо временем, которое
+// переводится в бары через длительность бара. Экстремумы и их смещения
+// запоминаются для последующего построения якорей.
+// ============================================================================
 var int durationMinutes = switch fibRange
     "5 минут"  => 5
     "10 минут" => 10
@@ -792,6 +1048,12 @@ float fibRangeLow  = ta.lowest(low, lookbackBars)
 int   highOffset   = ta.highestbars(high, lookbackBars)
 int   lowOffset    = ta.lowestbars(low, lookbackBars)
 
+// ============================================================================
+//  7. ФИБОНАЧЧИ: ФИКСАЦИЯ ЯКОРЕЙ
+// ============================================================================
+// В режиме фиксации якоря запоминаются один раз и далее не меняются,
+// пока не изменятся настройки источника или диапазона.
+// ============================================================================
 if barstate.islast and showFib and fibUpdateMode == "Статично (Фиксация)" and fibSource == "Диапазон (Max/Min)"
     if na(staticHighX) or na(staticLowX) or fibRange != lastFibRange
         staticHighX  := bar_index + nz(highOffset)
@@ -807,6 +1069,14 @@ if barstate.islast and showFib and fibUpdateMode == "Статично (Фикс�
         sLegBX := vBX
         sLegBY := vBY
 
+// ============================================================================
+//  7. ФИБОНАЧЧИ: ПОСТРОЕНИЕ
+// ============================================================================
+// Якоря упорядочиваются по времени, при необходимости меняются местами
+// (переворот). Построение выполняется только при изменении геометрии:
+// первый проход создаёт объекты, последующие проходы лишь перемещают их.
+// Полосы между уровнями привязаны к линиям и следуют за ними автоматически.
+// ============================================================================
 if showFib and barstate.islast
     int   a1x = na
     int   a2x = na
@@ -842,6 +1112,7 @@ if showFib and barstate.islast
                 a1y := a1x == hIdx ? fibRangeHigh : fibRangeLow
                 a2y := a2x == hIdx ? fibRangeHigh : fibRangeLow
 
+    // Переворот: первый и второй якоря меняются местами.
     if fibReverse and not na(a1x) and not na(a2x)
         int   tmpX = a1x
         float tmpY = a1y
@@ -852,6 +1123,7 @@ if showFib and barstate.islast
 
     bool fibValid = not na(a1x) and not na(a2x) and not na(a1y) and not na(a2y)
 
+    // Якорей нет — объекты удаляются один раз, кэш геометрии сбрасывается.
     if not fibValid
         if array.size(fibFills) > 0
             for i = 0 to array.size(fibFills) - 1
@@ -877,6 +1149,7 @@ if showFib and barstate.islast
     else if na(fibC1X) or fibC1X != a1x or fibC1Y != a1y or fibC2X != a2x or fibC2Y != a2y
         bool firstBuild = array.size(fibLines) == 0
 
+        // Список активных уровней и их цветов собирается однократно.
         if firstBuild and array.size(lvOnVal) == 0
             for i = 0 to array.size(lvVal) - 1
                 if array.get(lvOn, i)
@@ -886,12 +1159,14 @@ if showFib and barstate.islast
         float lvlDiff = a2y - a1y
         bool  logOk   = a1y > 0 and a2y > 0
 
+        // Линия тренда между якорями.
         if firstBuild and showTrendLine
             fibTrendLine := line.new(x1=a1x, y1=a1y, x2=a2x, y2=a2y, color=trendLineColor, width=trendLineWidth, extend=fibExtend)
         else if not na(fibTrendLine)
             line.set_xy1(fibTrendLine, a1x, a1y)
             line.set_xy2(fibTrendLine, a2x, a2y)
 
+        // Позиция меток вычисляется один раз на всю перерисовку.
         int lblX = fibLabelLeft ? a1x : fibLabelCenter ? int(math.round((a1x + a2x) / 2.0)) : fibLabelEdge ? bar_index + fibLabelPad : a2x
 
         for i = 0 to array.size(lvOnVal) - 1
@@ -924,6 +1199,7 @@ if showFib and barstate.islast
                     label.set_xy(lb, lblX, px)
                     label.set_text(lb, txt)
 
+        // Полосы между соседними уровнями: цвет берётся у более глубокого уровня.
         if firstBuild and showFibBg and array.size(lvOnVal) > 1
             array<float> ord = array.copy(lvOnVal)
             array.sort(ord)
@@ -941,9 +1217,12 @@ if showFib and barstate.islast
         fibC2X := a2x
         fibC2Y := a2y
 
-// ==========================================
-// 8. ФОНОВЫЕ ЗОНЫ ТРЕНДА
-// ==========================================
+// ============================================================================
+//  8. ФОНОВЫЕ ЗОНЫ ТРЕНДА
+// ============================================================================
+// Направление берётся либо из структуры (устойчивее), либо из текущей ноги
+// зигзага (переключается на каждой вершине). Пока данных нет, фон не красится.
+// ============================================================================
 int legTrend = 0
 if vBT != 0
     legTrend := vBT == 1 ? -1 : 1
@@ -955,9 +1234,12 @@ if showZones and zoneTrend != 0
     zoneColor := zoneTrend == 1 ? color.new(color.green, zoneOpacity) : color.new(color.red, zoneOpacity)
 bgcolor(zoneColor)
 
-// ==========================================
-// 9. АЛЕРТЫ
-// ==========================================
+// ============================================================================
+//  9. СИГНАЛЫ ОПОВЕЩЕНИЯ
+// ============================================================================
+// Объявления выполняются в глобальной области сценария: условия берутся
+// из флагов, которые выставляются при обработке событий структуры и зигзага.
+// ============================================================================
 alertcondition(alertBosUp,    "BOS вверх",        "BOS: пробой свингового максимума по тренду")
 alertcondition(alertBosDn,    "BOS вниз",         "BOS: пробой свингового минимума по тренду")
 alertcondition(alertChoch,    "ChoCH",            "ChoCH: смена направления структуры")
