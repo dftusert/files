@@ -1,18 +1,20 @@
 //@version=6
 // ============================================================================
-//  ИНДИКАТОР: локальные экстремумы (зигзаг) + BOS/ChoCH (структура) + Фибоначчи
+//  ИНДИКАТОР: локальные экстремумы (зигзаг) + BOS/ChoCH + SFP + Фибоначчи
 // ----------------------------------------------------------------------------
 //  РАЗДЕЛЫ
-//    1. Зигзаг      — вершины по пивотам, непрерывная линия, фильтр мелких ног.
+//    1. Зигзаг      — вершины по пивотам, непрерывная линия, фильтр мелких ног,
+//                     классификация свингов HH / HL / LH / LL в подсказках.
 //    2. Структура   — BOS/ChoCH по СВОИМ свингам, с зигзагом не связанным.
 //    3. IDM         — проверка, что мелкий свинг реально снят проколом.
-//    4. Фибоначчи   — уровни, полосы, метки; объекты создаются один раз.
-//    5. Зоны/сигналы — фон по структуре и объявления оповещений.
+//    4. SFP         — провал свинга с фильтрами направления, тренда и качества.
+//    5. Фибоначчи   — уровни, полосы, метки, направление 0↔1.
+//    6. Зоны/сигналы — фон по структуре и объявления оповещений.
 //
 //  ПРИНЦИПЫ
 //    * нет обращения к будущим данным: пивот подтверждается через N баров;
 //    * структура и зигзаг — два независимых масштаба свингов;
-//    * события структуры считаются только по закрытому бару;
+//    * события структуры и SFP считаются только по закрытому бару;
 //    * объекты графики переиспользуются, а не пересоздаются на каждом тике.
 // ============================================================================
 indicator("Локальные экстремумы + BOS/ChoCH + Fib v6", overlay = true, max_lines_count = 500, max_labels_count = 500)
@@ -150,6 +152,29 @@ bosDnColor = input.color(color.red, "Цвет BOS (Вниз)", group = grp_bos_v
 chochColor = input.color(color.orange, "Цвет ChoCH", group = grp_bos_vis)
 bosStyle   = input.string("Пунктирная", "Стиль линий BOS/ChoCH", options = ["Сплошная", "Пунктирная", "Точечная"], group = grp_bos_vis)
 bosWidth   = input.int(2, "Толщина линий BOS/ChoCH", minval = 1, maxval = 4, group = grp_bos_vis)
+
+// ============================================================================
+//  ВХОДНЫЕ ПАРАМЕТРЫ: SFP (ПРОВАЛ СВИНГА)
+// ============================================================================
+// SFP — прокол свинга тенью без закрепления за уровнем: цена выносит
+// ликвидность за экстремум, но закрывается обратно. Медвежий SFP — провал
+// максимума (сигнал вниз), бычий — провал минимума (сигнал вверх).
+// Направления включаются независимо; тренд структуры фильтрует события.
+// Значимость — глубина прокола, уверенность — величина возврата за уровень.
+// ============================================================================
+grp_sfp = "SFP (провал свинга)"
+showSFP        = input.bool(false, "Показывать SFP", group = grp_sfp)
+sfpShowBear    = input.bool(true, "Медвежий SFP (провал максимума)", group = grp_sfp)
+sfpShowBull    = input.bool(true, "Бычий SFP (провал минимума)", group = grp_sfp)
+sfpTrendMode   = input.string("Любой тренд", "Учитывать тренд структуры", options = ["Любой тренд", "По тренду (продолжение)", "Против тренда (разворот)", "Только бычий тренд", "Только медвежий тренд"], group = grp_sfp)
+sfpUseSig      = input.bool(true, "Фильтр значимости", group = grp_sfp, tooltip = "Требует, чтобы прокол за уровень был заметным")
+sfpSigAtr      = input.float(0.25, "Мин. прокол за уровень, × ATR(14)", minval = 0.0, step = 0.05, group = grp_sfp)
+sfpUseConf     = input.bool(true, "Фильтр уверенности", group = grp_sfp, tooltip = "Требует, чтобы цена заметно вернулась за уровень")
+sfpConfAtr     = input.float(0.10, "Мин. возврат за уровень, × ATR(14)", minval = 0.0, step = 0.05, group = grp_sfp)
+sfpRequireBody = input.bool(true, "Требовать закрытие против пробоя", group = grp_sfp)
+sfpLabels      = input.bool(true, "Подписи SFP", group = grp_sfp)
+sfpColorBear   = input.color(color.fuchsia, "Цвет медвежьего SFP", group = grp_sfp)
+sfpColorBull   = input.color(color.aqua, "Цвет бычьего SFP", group = grp_sfp)
 
 // ============================================================================
 //  ВХОДНЫЕ ПАРАМЕТРЫ: КОРРЕКЦИЯ ФИБОНАЧЧИ
@@ -366,6 +391,18 @@ var line   vSegLine = na
 var label  vBLabel = na
 
 // ============================================================================
+//  СОСТОЯНИЕ: КЛАССИФИКАЦИЯ СВИНГОВ (HH / HL / LH / LL)
+// ============================================================================
+// lastHiPx / lastLoPx — цена текущей вершины соответствующего типа,
+// prevHiPx / prevLoPx — цена предыдущей. Сравнение всегда идёт только
+// между однотипными свингами: максимум с максимумом, минимум с минимумом.
+// ============================================================================
+var float lastHiPx = na
+var float prevHiPx = na
+var float lastLoPx = na
+var float prevLoPx = na
+
+// ============================================================================
 //  СОСТОЯНИЕ: ЖИВАЯ НОГА
 // ============================================================================
 // Нога от последней вершины к накопленному противоположному экстремуму.
@@ -384,8 +421,9 @@ var int   legCacheT  = 0
 // ============================================================================
 //  СОСТОЯНИЕ: ВНЕШНЯЯ СТРУКТУРА
 // ============================================================================
-// Направление тренда, текущие уровни свинга и признаки «уровень уже пробит»:
-// после пробоя уровень считается израсходованным до появления нового свинга.
+// Направление тренда, текущие уровни свинга и признаки «уровень уже пробит»
+// либо «SFP уже отработан»: после события уровень считается израсходованным
+// до появления нового свинга.
 // ============================================================================
 var int   trendDir = 0
 var float swingHighPrice = na
@@ -394,6 +432,8 @@ var int   swingHighBar = na
 var int   swingLowBar  = na
 var bool  highBroken = false
 var bool  lowBroken  = false
+var bool  sfpHighDone = false
+var bool  sfpLowDone  = false
 
 // ============================================================================
 //  СОСТОЯНИЕ: ВНУТРЕННЯЯ СТРУКТУРА
@@ -535,6 +575,33 @@ drawStructEvent(bool up, bool isBos, float level, int swingBar, bool internal) =
     true
 
 // ============================================================================
+//  ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ: SFP
+// ============================================================================
+// Фильтр по тренду структуры. bearish = true для провала максимума.
+// «По тренду» — событие совпадает с направлением структуры (продолжение),
+// «Против тренда» — событие противоположно структуре (разворот).
+// ============================================================================
+sfpTrendOk(bool bearish) =>
+    bool ok = true
+    if sfpTrendMode == "По тренду (продолжение)"
+        ok := trendDir != 0 and (bearish ? trendDir == -1 : trendDir == 1)
+    else if sfpTrendMode == "Против тренда (разворот)"
+        ok := trendDir != 0 and (bearish ? trendDir == 1 : trendDir == -1)
+    else if sfpTrendMode == "Только бычий тренд"
+        ok := trendDir == 1
+    else if sfpTrendMode == "Только медвежий тренд"
+        ok := trendDir == -1
+    ok
+
+// Отрисовка SFP: горизонталь по пробитому уровню и подпись у бара события.
+drawSfp(bool bull, float level, int swingBar) =>
+    color c = bull ? sfpColorBull : sfpColorBear
+    line.new(x1=swingBar, y1=level, x2=bar_index, y2=level, color=c, style=line.style_dashed, width=2)
+    if sfpLabels
+        label.new(x=bar_index, y=level, yloc=bull ? yloc.belowbar : yloc.abovebar, text="SFP", style=bull ? label.style_label_up : label.style_label_down, color=color.new(c, 20), textcolor=color.white, size=size.small, tooltip=bull ? "SFP: провал минимума (бычий)" : "SFP: провал максимума (медвежий)")
+    true
+
+// ============================================================================
 //  1. СТРУКТУРА РЫНКА: ВНЕШНИЕ СОБЫТИЯ
 // ============================================================================
 // Событие засчитывается только на закрытом баре, чтобы сигнал не появлялся
@@ -593,21 +660,51 @@ if showInternal and confirmed and not na(iLowPrice) and not na(iLowBar) and not 
     iLowBroken := true
 
 // ============================================================================
+//  1. SFP: ПРОВАЛ СВИНГА
+// ============================================================================
+// Событие требует прокола уровня тенью и возврата закрытием внутрь диапазона.
+// Значимость ограничивает минимальную глубину прокола, уверенность — минимум
+// возврата за уровень и направление тела свечи. Тренд структуры фильтрует
+// события по выбранному режиму. Один уровень даёт не более одного SFP.
+// ============================================================================
+if confirmed and showSFP and sfpShowBear and not na(swingHighPrice) and not na(swingHighBar) and not highBroken and not sfpHighDone and high > swingHighPrice and close < swingHighPrice
+    float pen   = high - swingHighPrice
+    float back  = swingHighPrice - close
+    bool  sigOk = not sfpUseSig or (not na(atrVal) and pen >= sfpSigAtr * atrVal)
+    bool  bodyOk = not sfpRequireBody or close < open
+    bool  confOk = bodyOk and (not sfpUseConf or (not na(atrVal) and back >= sfpConfAtr * atrVal))
+    if sigOk and confOk and sfpTrendOk(true)
+        bool drawn = drawSfp(false, swingHighPrice, swingHighBar)
+        sfpHighDone := true
+
+if confirmed and showSFP and sfpShowBull and not na(swingLowPrice) and not na(swingLowBar) and not lowBroken and not sfpLowDone and low < swingLowPrice and close > swingLowPrice
+    float pen   = swingLowPrice - low
+    float back  = close - swingLowPrice
+    bool  sigOk = not sfpUseSig or (not na(atrVal) and pen >= sfpSigAtr * atrVal)
+    bool  bodyOk = not sfpRequireBody or close > open
+    bool  confOk = bodyOk and (not sfpUseConf or (not na(atrVal) and back >= sfpConfAtr * atrVal))
+    if sigOk and confOk and sfpTrendOk(false)
+        bool drawn = drawSfp(true, swingLowPrice, swingLowBar)
+        sfpLowDone := true
+
+// ============================================================================
 //  1. СТРУКТУРА РЫНКА: ОБНОВЛЕНИЕ УРОВНЕЙ
 // ============================================================================
-// Новый подтверждённый свинг становится действующим уровнем, признак
-// «пробит» снимается. Позиция свинга — это бар экстремума, а не бар
-// подтверждения, поэтому отступ равен правому окну.
+// Новый подтверждённый свинг становится действующим уровнем, признаки
+// «пробит» и «SFP отработан» снимаются. Позиция свинга — это бар экстремума,
+// а не бар подтверждения, поэтому отступ равен правому окну.
 // ============================================================================
 if not na(phS)
     swingHighPrice := phS
     swingHighBar   := bar_index - structRightBars
     highBroken     := false
+    sfpHighDone    := false
 
 if not na(plS)
     swingLowPrice := plS
     swingLowBar   := bar_index - structRightBars
     lowBroken     := false
+    sfpLowDone    := false
 
 if not na(phI)
     iHighPrice  := phI
@@ -628,8 +725,10 @@ if not na(plI)
 //     а последний отрезок перерисовывается, чтобы линия осталась непрерывной;
 //   • противоположного типа — только если движение от текущей вершины
 //     превышает порог фильтра отката.
-// После приёма вершины перезапускается «живая» нога: от новой вершины
-// к ближайшему противоположному экстремуму внутри окна подтверждения.
+// Классификация свинга считается только по однотипным вершинам: максимум
+// сравнивается с предыдущим максимумом (HH — выше, LH — ниже). При переносе
+// вершины сравнение идёт с максимумом, который был до текущего свинга.
+// После приёма вершины перезапускается «живая» нога.
 // ============================================================================
 if not na(ph)
     int   px    = bar_index - rightBars
@@ -662,12 +761,25 @@ if not na(ph)
 
     bool replace = accept and same and better
 
+    string cls = ""
+    if not na(lastHiPx)
+        cls := pY > lastHiPx ? "HH" : "LH"
+    if replace
+        cls := na(prevHiPx) ? "" : (pY > prevHiPx ? "HH" : "LH")
+
     if accept
-        string tt = ""
+        if replace
+            lastHiPx := pY
+        else
+            prevHiPx := lastHiPx
+            lastHiPx := pY
+
+        string tt = cls
         if zzMode and wantDelta and not first and not replace
             float pDiff = pY - vBY
             int   tDiff = int(math.round((pTime - vBTime) / 60000.0))
-            tt := "Пред. " + get_delta_text(pDiff, tDiff)
+            string dtxt = "Пред. " + get_delta_text(pDiff, tDiff)
+            tt := str.length(cls) > 0 ? cls + "\n" + dtxt : dtxt
             if not na(vBLabel)
                 string nextText = "След. " + get_delta_text(pDiff, tDiff)
                 label.set_tooltip(vBLabel, str.length(vBTooltip) > 0 ? vBTooltip + "\n" + nextText : nextText)
@@ -717,15 +829,17 @@ if not na(ph)
     //  2. ЗИГЗАГ: РЕЖИМ «ДВЕ ЛИНИИ» ПО МАКСИМУМАМ
     // ========================================================================
     // Альтернативное представление: отдельная линия соединяет только
-    // максимумы, без привязки к минимумам.
+    // максимумы. Классификация сравнивает соседние максимумы напрямую.
     // ========================================================================
     if not zzMode
-        string tt2 = ""
+        string cls2 = na(lastHighY) ? "" : (pY > lastHighY ? "HH" : "LH")
+        string tt2 = cls2
         if wantDelta
             if not na(lastHighY)
                 float pDiff = pY - lastHighY
                 int   tDiff = int(math.round((pTime - lastHighTime) / 60000.0))
-                tt2 := "Пред. " + get_delta_text(pDiff, tDiff)
+                string dtxt = "Пред. " + get_delta_text(pDiff, tDiff)
+                tt2 := str.length(cls2) > 0 ? cls2 + "\n" + dtxt : dtxt
                 if not na(lastHighLabel)
                     string nextText = "След. " + get_delta_text(pDiff, tDiff)
                     label.set_tooltip(lastHighLabel, str.length(lastHighTooltip) > 0 ? lastHighTooltip + "\n" + nextText : nextText)
@@ -747,7 +861,8 @@ if not na(ph)
 //  3. ЗИГЗАГ: ОБРАБОТКА МИНИМУМОВ
 // ============================================================================
 // Зеркальная логика предыдущего раздела: те же правила приёма вершины,
-// тот же перенос вершины и тот же фильтр отката.
+// тот же перенос вершины и тот же фильтр отката. Классификация минимумов:
+// LL — ниже предыдущего минимума, HL — выше.
 // ============================================================================
 if not na(pl)
     int   px    = bar_index - rightBars
@@ -780,12 +895,25 @@ if not na(pl)
 
     bool replace = accept and same and better
 
+    string cls = ""
+    if not na(lastLoPx)
+        cls := pY < lastLoPx ? "LL" : "HL"
+    if replace
+        cls := na(prevLoPx) ? "" : (pY < prevLoPx ? "LL" : "HL")
+
     if accept
-        string tt = ""
+        if replace
+            lastLoPx := pY
+        else
+            prevLoPx := lastLoPx
+            lastLoPx := pY
+
+        string tt = cls
         if zzMode and wantDelta and not first and not replace
             float pDiff = pY - vBY
             int   tDiff = int(math.round((pTime - vBTime) / 60000.0))
-            tt := "Пред. " + get_delta_text(pDiff, tDiff)
+            string dtxt = "Пред. " + get_delta_text(pDiff, tDiff)
+            tt := str.length(cls) > 0 ? cls + "\n" + dtxt : dtxt
             if not na(vBLabel)
                 string nextText = "След. " + get_delta_text(pDiff, tDiff)
                 label.set_tooltip(vBLabel, str.length(vBTooltip) > 0 ? vBTooltip + "\n" + nextText : nextText)
@@ -835,12 +963,14 @@ if not na(pl)
     //  3. ЗИГЗАГ: РЕЖИМ «ДВЕ ЛИНИИ» ПО МИНИМУМАМ
     // ========================================================================
     if not zzMode
-        string tt2 = ""
+        string cls2 = na(lastLowY) ? "" : (pY < lastLowY ? "LL" : "HL")
+        string tt2 = cls2
         if wantDelta
             if not na(lastLowY)
                 float pDiff = pY - lastLowY
                 int   tDiff = int(math.round((pTime - lastLowTime) / 60000.0))
-                tt2 := "Пред. " + get_delta_text(pDiff, tDiff)
+                string dtxt = "Пред. " + get_delta_text(pDiff, tDiff)
+                tt2 := str.length(cls2) > 0 ? cls2 + "\n" + dtxt : dtxt
                 if not na(lastLowLabel)
                     string nextText = "След. " + get_delta_text(pDiff, tDiff)
                     label.set_tooltip(lastLowLabel, str.length(lastLowTooltip) > 0 ? lastLowTooltip + "\n" + nextText : nextText)
